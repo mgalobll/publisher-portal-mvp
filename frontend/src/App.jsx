@@ -1,11 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  createAdminUser,
+  createCampaign,
   createComplianceUpdate,
   createIntegrationUpdate,
+  createPortalUser,
+  createPublisher,
   createPublisherSlackMessage,
   fetchCampaigns,
+  fetchMe,
   fetchProfile,
   fetchPublisherSlack,
+  fetchPublishers,
+  fetchSyncStatus,
+  fetchUsers,
+  login,
+  runSync,
+  saveToken,
   toggleChecklist,
   updateProfile,
   uploadComplianceFile,
@@ -14,8 +25,8 @@ import {
 const ROUTES = {
   HOME: "home",
   PROFILE: "profile",
-  RESOURCES: "resources",
   SLACK: "slack",
+  ADMIN: "admin",
 };
 
 function formatDate(value) {
@@ -42,8 +53,8 @@ function parseHash() {
 
   if (parts[0] === ROUTES.HOME) return { page: ROUTES.HOME };
   if (parts[0] === ROUTES.PROFILE) return { page: ROUTES.PROFILE };
-  if (parts[0] === ROUTES.RESOURCES) return { page: ROUTES.RESOURCES };
   if (parts[0] === ROUTES.SLACK) return { page: ROUTES.SLACK };
+  if (parts[0] === ROUTES.ADMIN) return { page: ROUTES.ADMIN };
 
   if (parts[0] === "campaign" && parts[1]) {
     if (parts[2] === "integrations" || parts[2] === "compliance") {
@@ -93,15 +104,51 @@ function MessageComposer({ placeholder, onSend }) {
   );
 }
 
-function AppNav() {
+function LoginPage({ onLogin, error }) {
+  const [email, setEmail] = useState("admin@portal.local");
+  const [password, setPassword] = useState("admin123");
+  const [loading, setLoading] = useState(false);
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setLoading(true);
+    await onLogin(email, password);
+    setLoading(false);
+  }
+
+  return (
+    <main className="app-shell auth-shell">
+      <section className="card auth-card">
+        <h1>Publisher Portal</h1>
+        <p className="muted">Sign in with a seeded account (admin or publisher).</p>
+        <form className="form-grid single-col" onSubmit={handleSubmit}>
+          <label>
+            Email
+            <input value={email} onChange={(event) => setEmail(event.target.value)} required />
+          </label>
+          <label>
+            Password
+            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+          </label>
+          <button type="submit" className="primary" disabled={loading}>{loading ? "Signing in..." : "Sign in"}</button>
+        </form>
+        <small className="muted">Admin: admin@portal.local / admin123 | Publisher: publisher@acme.local / publisher123</small>
+        {error ? <small className="error-text">{error}</small> : null}
+      </section>
+    </main>
+  );
+}
+
+function AppNav({ isAdmin, onLogout }) {
   return (
     <header className="topbar">
       <div className="brand">Publisher Portal MVP</div>
       <nav className="navlinks">
         <button onClick={() => go("/home")}>Home</button>
-        <button onClick={() => go("/profile")}>Profile</button>
-        <button onClick={() => go("/resources")}>Resources</button>
-        <button onClick={() => go("/slack")}>Slack</button>
+        {isAdmin ? <button onClick={() => go("/profile")}>Profile</button> : null}
+        {isAdmin ? <button onClick={() => go("/slack")}>Slack</button> : null}
+        {isAdmin ? <button onClick={() => go("/admin")}>Admin</button> : null}
+        <button onClick={onLogout}>Logout</button>
       </nav>
     </header>
   );
@@ -112,7 +159,7 @@ function HomePage({ campaigns }) {
     <section className="section-stack">
       <div className="hero">
         <h1>Campaign Onboarding Home</h1>
-        <p>Open a campaign to manage checklist items and ticket threads.</p>
+        <p>Open a campaign to review threads and linked external tickets.</p>
       </div>
       <div className="card-grid">
         {campaigns.map((campaign) => (
@@ -120,8 +167,8 @@ function HomePage({ campaigns }) {
             <h3>{campaign.name}</h3>
             <p className="muted">Checklist: {checklistProgress(campaign.checklist)}% complete</p>
             <div className="status-row">
-              <span className="chip">Integrations: {statusLabel(campaign.integration.status)}</span>
-              <span className="chip">Compliance: {statusLabel(campaign.compliance.status)}</span>
+              <span className="chip">Jira: {campaign.integration.jira_ticket_key}</span>
+              <span className="chip">Monday: {campaign.compliance.monday_item_id}</span>
             </div>
             <small className="muted">Click to open campaign</small>
           </article>
@@ -132,62 +179,60 @@ function HomePage({ campaigns }) {
 }
 
 function ProfilePage({ profile, onSave }) {
-  const [legalName, setLegalName] = useState(profile.legal_name);
-  const [dba, setDba] = useState(profile.dba);
-  const [jornayaEntityCode, setJornayaEntityCode] = useState(profile.jornaya_entity_code);
-  const [pocText, setPocText] = useState(profile.pocs.join(", "));
+  const [draft, setDraft] = useState(profile);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setLegalName(profile.legal_name);
-    setDba(profile.dba);
-    setJornayaEntityCode(profile.jornaya_entity_code);
-    setPocText(profile.pocs.join(", "));
+    setDraft(profile);
   }, [profile]);
 
   async function handleSubmit(event) {
     event.preventDefault();
     setSaving(true);
-    const pocs = pocText
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
-
-    await onSave({
-      legal_name: legalName.trim(),
-      dba: dba.trim(),
-      jornaya_entity_code: jornayaEntityCode.trim(),
-      pocs,
-    });
+    await onSave(draft);
     setSaving(false);
   }
 
   return (
     <section className="section-stack">
       <div className="hero">
-        <h1>Account Settings</h1>
-        <p>Edit publisher profile information shared across campaigns.</p>
+        <h1>{profile.name}</h1>
+        <p>Publisher profile managed by admins.</p>
       </div>
       <form className="card form-grid" onSubmit={handleSubmit}>
         <label>
           Legal Name
-          <input value={legalName} onChange={(event) => setLegalName(event.target.value)} required />
+          <input value={draft.legal_name} onChange={(event) => setDraft({ ...draft, legal_name: event.target.value })} required />
         </label>
         <label>
           DBA
-          <input value={dba} onChange={(event) => setDba(event.target.value)} required />
+          <input value={draft.dba} onChange={(event) => setDraft({ ...draft, dba: event.target.value })} required />
         </label>
         <label>
           Jornaya Entity Code
           <input
-            value={jornayaEntityCode}
-            onChange={(event) => setJornayaEntityCode(event.target.value)}
+            value={draft.jornaya_entity_code}
+            onChange={(event) => setDraft({ ...draft, jornaya_entity_code: event.target.value })}
             required
           />
         </label>
         <label>
-          POCs (comma-separated emails)
-          <input value={pocText} onChange={(event) => setPocText(event.target.value)} required />
+          POCs (comma-separated)
+          <input
+            value={draft.pocs.join(", ")}
+            onChange={(event) => setDraft({ ...draft, pocs: event.target.value.split(",").map((item) => item.trim()).filter(Boolean) })}
+          />
+        </label>
+        <label>
+          Links (comma-separated)
+          <input
+            value={draft.links.join(", ")}
+            onChange={(event) => setDraft({ ...draft, links: event.target.value.split(",").map((item) => item.trim()).filter(Boolean) })}
+          />
+        </label>
+        <label>
+          Info
+          <input value={draft.info} onChange={(event) => setDraft({ ...draft, info: event.target.value })} />
         </label>
         <button type="submit" className="primary" disabled={saving}>{saving ? "Saving..." : "Save Changes"}</button>
       </form>
@@ -195,48 +240,12 @@ function ProfilePage({ profile, onSave }) {
   );
 }
 
-function ResourcesPage() {
-  return (
-    <section className="section-stack">
-      <div className="hero">
-        <h1>Resources</h1>
-        <p>FAQ and reference links for onboarding execution.</p>
-      </div>
-
-      <article className="card">
-        <h3>FAQ</h3>
-        <div className="faq-item">
-          <strong>How do I know what needs response first?</strong>
-          <p>Prioritize tickets marked as "Requires Response" on the Home page.</p>
-        </div>
-        <div className="faq-item">
-          <strong>Where should implementation questions go?</strong>
-          <p>Use the campaign Integration ticket so updates map directly to the linked Jira task.</p>
-        </div>
-        <div className="faq-item">
-          <strong>Where should legal/compliance updates go?</strong>
-          <p>Use the campaign Compliance ticket so updates map to the linked Monday item.</p>
-        </div>
-      </article>
-
-      <article className="card">
-        <h3>Specs and Docs</h3>
-        <ul className="resource-list">
-          <li><a href="https://example.com/postback-spec" target="_blank" rel="noreferrer">Lead Postback API Spec</a></li>
-          <li><a href="https://example.com/pixel-spec" target="_blank" rel="noreferrer">Tracking Pixel Setup Guide</a></li>
-          <li><a href="https://example.com/compliance-checklist" target="_blank" rel="noreferrer">Compliance Checklist Template</a></li>
-        </ul>
-      </article>
-    </section>
-  );
-}
-
-function CampaignPage({ campaign, onToggleChecklist }) {
+function CampaignPage({ campaign, isAdmin, onToggleChecklist }) {
   return (
     <section className="section-stack">
       <div className="hero">
         <h1>{campaign.name}</h1>
-        <p>Open a ticket for detailed updates and conversation history.</p>
+        <p>Access linked Jira and Monday tickets with synchronized conversation history.</p>
       </div>
 
       <article className="card">
@@ -247,6 +256,7 @@ function CampaignPage({ campaign, onToggleChecklist }) {
               <input
                 type="checkbox"
                 checked={item.completed}
+                disabled={!isAdmin}
                 onChange={(event) => onToggleChecklist(campaign.id, item.id, event.target.checked)}
               />
               {item.label}
@@ -258,13 +268,13 @@ function CampaignPage({ campaign, onToggleChecklist }) {
       <div className="card-grid two-up">
         <article className="card interactive" onClick={() => go(`/campaign/${campaign.id}/integrations`)}>
           <h3>Integrations Ticket</h3>
-          <p className="muted">Linked Jira: {campaign.integration.jira_ticket_key}</p>
+          <p className="muted"><a href={campaign.integration.jira_ticket_url} target="_blank" rel="noreferrer">{campaign.integration.jira_ticket_key}</a></p>
           <span className="chip">{statusLabel(campaign.integration.status)}</span>
         </article>
 
         <article className="card interactive" onClick={() => go(`/campaign/${campaign.id}/compliance`)}>
           <h3>Compliance Ticket</h3>
-          <p className="muted">Linked Monday: {campaign.compliance.monday_item_id}</p>
+          <p className="muted"><a href={campaign.compliance.monday_item_url} target="_blank" rel="noreferrer">{campaign.compliance.monday_item_id}</a></p>
           <span className="chip">{statusLabel(campaign.compliance.status)}</span>
         </article>
       </div>
@@ -272,12 +282,11 @@ function CampaignPage({ campaign, onToggleChecklist }) {
   );
 }
 
-function TicketPage({ campaign, ticketType, onSendMessage, onUploadComplianceFile }) {
+function TicketPage({ campaign, ticketType, isAdmin, onSendMessage, onUploadComplianceFile }) {
   const isIntegration = ticketType === "integrations";
   const title = isIntegration ? "Integrations" : "Compliance Approvals";
-  const linkedId = isIntegration
-    ? `Jira ${campaign.integration.jira_ticket_key}`
-    : `Monday ${campaign.compliance.monday_item_id}`;
+  const linkedId = isIntegration ? campaign.integration.jira_ticket_key : campaign.compliance.monday_item_id;
+  const linkedUrl = isIntegration ? campaign.integration.jira_ticket_url : campaign.compliance.monday_item_url;
   const status = isIntegration ? campaign.integration.status : campaign.compliance.status;
   const messages = isIntegration ? campaign.integration.updates : campaign.compliance.updates;
 
@@ -286,30 +295,30 @@ function TicketPage({ campaign, ticketType, onSendMessage, onUploadComplianceFil
       <div className="hero hero-slim">
         <button className="back" onClick={() => go(`/campaign/${campaign.id}`)}>Back to campaign</button>
         <h1>{campaign.name} | {title} Ticket</h1>
-        <p>{linkedId} | {statusLabel(status)}</p>
+        <p><a href={linkedUrl} target="_blank" rel="noreferrer">{linkedId}</a> | {statusLabel(status)}</p>
       </div>
 
-      {isIntegration && (
+      {isIntegration ? (
         <article className="card pinned">
           <h3>Description</h3>
           <p>{campaign.integration.description}</p>
         </article>
-      )}
-
-      {!isIntegration && (
+      ) : (
         <article className="card">
           <h3>Compliance Files</h3>
-          <label className="upload-box">
-            <input
-              type="file"
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file) onUploadComplianceFile(campaign.id, file);
-                event.target.value = "";
-              }}
-            />
-            <span>Upload file</span>
-          </label>
+          {isAdmin ? (
+            <label className="upload-box">
+              <input
+                type="file"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) onUploadComplianceFile(campaign.id, file);
+                  event.target.value = "";
+                }}
+              />
+              <span>Upload file</span>
+            </label>
+          ) : null}
           <div className="file-list">
             {campaign.compliance.attachments.length === 0 ? (
               <p className="muted">No files uploaded yet.</p>
@@ -354,13 +363,12 @@ function SlackPage({ slack, onSend }) {
     <section className="section-stack">
       <div className="hero">
         <h1>Slack</h1>
-        <p>Publisher-wide communication channel.</p>
+        <p>Connected channel with synced history.</p>
       </div>
 
       <article className="card">
         <p>
-          Channel: {slack.channel_name} |{" "}
-          <a href={slack.channel_url} target="_blank" rel="noreferrer">Open in Slack</a>
+          Channel: {slack.channel_name} | <a href={slack.channel_url} target="_blank" rel="noreferrer">Open in Slack</a>
         </p>
         <div className="thread">
           {slack.thread.length === 0 ? (
@@ -383,12 +391,181 @@ function SlackPage({ slack, onSend }) {
   );
 }
 
+function AdminPage({
+  users,
+  publishers,
+  syncSummary,
+  onCreateAdmin,
+  onCreatePublisher,
+  onCreateCampaign,
+  onRunSync,
+  onCreatePublisherUser,
+}) {
+  const [adminForm, setAdminForm] = useState({ email: "", display_name: "", password: "" });
+  const [publisherForm, setPublisherForm] = useState({
+    id: "",
+    name: "",
+    legal_name: "",
+    dba: "",
+    jornaya_entity_code: "",
+    pocs: "",
+    links: "",
+    info: "",
+    slack_channel_id: "",
+    slack_channel_name: "",
+    slack_channel_url: "",
+  });
+  const [campaignForm, setCampaignForm] = useState({
+    publisher_id: "",
+    id: "",
+    name: "",
+    start_date: "",
+    jira_ticket_key: "",
+    jira_ticket_url: "",
+    monday_item_id: "",
+    monday_item_url: "",
+    integration_description: "",
+  });
+  const [publisherUserForm, setPublisherUserForm] = useState({
+    email: "",
+    display_name: "",
+    password: "",
+    publisher_id: "",
+  });
+
+  return (
+    <section className="section-stack">
+      <div className="hero">
+        <h1>Admin Controls</h1>
+        <p>Create admins, publishers, campaigns, and sync external systems.</p>
+      </div>
+
+      <article className="card">
+        <h3>External Sync</h3>
+        <div className="status-row">
+          {syncSummary?.statuses?.map((item) => (
+            <span key={item.provider} className="chip">{item.provider}: {item.status}</span>
+          ))}
+        </div>
+        <small className="muted">Last sync: {syncSummary?.last_sync_at ? formatDate(syncSummary.last_sync_at) : "never"}</small>
+        <button className="primary" onClick={onRunSync}>Run Sync Now</button>
+      </article>
+
+      <article className="card">
+        <h3>Create Admin</h3>
+        <form className="form-grid" onSubmit={async (event) => {
+          event.preventDefault();
+          await onCreateAdmin(adminForm);
+          setAdminForm({ email: "", display_name: "", password: "" });
+        }}>
+          <label>Email<input value={adminForm.email} onChange={(event) => setAdminForm({ ...adminForm, email: event.target.value })} required /></label>
+          <label>Name<input value={adminForm.display_name} onChange={(event) => setAdminForm({ ...adminForm, display_name: event.target.value })} required /></label>
+          <label>Password<input type="password" value={adminForm.password} onChange={(event) => setAdminForm({ ...adminForm, password: event.target.value })} required /></label>
+          <button type="submit" className="primary">Create Admin</button>
+        </form>
+      </article>
+
+      <article className="card">
+        <h3>Create Publisher Page</h3>
+        <form className="form-grid" onSubmit={async (event) => {
+          event.preventDefault();
+          await onCreatePublisher({
+            ...publisherForm,
+            pocs: publisherForm.pocs.split(",").map((item) => item.trim()).filter(Boolean),
+            links: publisherForm.links.split(",").map((item) => item.trim()).filter(Boolean),
+          });
+        }}>
+          <label>Publisher ID<input value={publisherForm.id} onChange={(event) => setPublisherForm({ ...publisherForm, id: event.target.value })} required /></label>
+          <label>Name<input value={publisherForm.name} onChange={(event) => setPublisherForm({ ...publisherForm, name: event.target.value })} required /></label>
+          <label>Legal Name<input value={publisherForm.legal_name} onChange={(event) => setPublisherForm({ ...publisherForm, legal_name: event.target.value })} required /></label>
+          <label>DBA<input value={publisherForm.dba} onChange={(event) => setPublisherForm({ ...publisherForm, dba: event.target.value })} required /></label>
+          <label>Jornaya Code<input value={publisherForm.jornaya_entity_code} onChange={(event) => setPublisherForm({ ...publisherForm, jornaya_entity_code: event.target.value })} required /></label>
+          <label>POCs<input value={publisherForm.pocs} onChange={(event) => setPublisherForm({ ...publisherForm, pocs: event.target.value })} /></label>
+          <label>Links<input value={publisherForm.links} onChange={(event) => setPublisherForm({ ...publisherForm, links: event.target.value })} /></label>
+          <label>Info<input value={publisherForm.info} onChange={(event) => setPublisherForm({ ...publisherForm, info: event.target.value })} /></label>
+          <label>Slack Channel ID<input value={publisherForm.slack_channel_id} onChange={(event) => setPublisherForm({ ...publisherForm, slack_channel_id: event.target.value })} required /></label>
+          <label>Slack Channel Name<input value={publisherForm.slack_channel_name} onChange={(event) => setPublisherForm({ ...publisherForm, slack_channel_name: event.target.value })} required /></label>
+          <label>Slack Channel URL<input value={publisherForm.slack_channel_url} onChange={(event) => setPublisherForm({ ...publisherForm, slack_channel_url: event.target.value })} required /></label>
+          <button type="submit" className="primary">Create Publisher</button>
+        </form>
+      </article>
+
+      <article className="card">
+        <h3>Create Publisher User</h3>
+        <form className="form-grid" onSubmit={async (event) => {
+          event.preventDefault();
+          await onCreatePublisherUser({ ...publisherUserForm, role: "publisher" });
+        }}>
+          <label>Email<input value={publisherUserForm.email} onChange={(event) => setPublisherUserForm({ ...publisherUserForm, email: event.target.value })} required /></label>
+          <label>Name<input value={publisherUserForm.display_name} onChange={(event) => setPublisherUserForm({ ...publisherUserForm, display_name: event.target.value })} required /></label>
+          <label>Password<input type="password" value={publisherUserForm.password} onChange={(event) => setPublisherUserForm({ ...publisherUserForm, password: event.target.value })} required /></label>
+          <label>Publisher ID<input value={publisherUserForm.publisher_id} onChange={(event) => setPublisherUserForm({ ...publisherUserForm, publisher_id: event.target.value })} required /></label>
+          <button type="submit" className="primary">Create Publisher User</button>
+        </form>
+      </article>
+
+      <article className="card">
+        <h3>Create Campaign</h3>
+        <form className="form-grid" onSubmit={async (event) => {
+          event.preventDefault();
+          await onCreateCampaign(campaignForm.publisher_id, {
+            ...campaignForm,
+            start_date: new Date(campaignForm.start_date).toISOString(),
+          });
+        }}>
+          <label>Publisher ID<input value={campaignForm.publisher_id} onChange={(event) => setCampaignForm({ ...campaignForm, publisher_id: event.target.value })} required /></label>
+          <label>Campaign ID<input value={campaignForm.id} onChange={(event) => setCampaignForm({ ...campaignForm, id: event.target.value })} required /></label>
+          <label>Name<input value={campaignForm.name} onChange={(event) => setCampaignForm({ ...campaignForm, name: event.target.value })} required /></label>
+          <label>Start Date<input type="date" value={campaignForm.start_date} onChange={(event) => setCampaignForm({ ...campaignForm, start_date: event.target.value })} required /></label>
+          <label>Jira Key<input value={campaignForm.jira_ticket_key} onChange={(event) => setCampaignForm({ ...campaignForm, jira_ticket_key: event.target.value })} required /></label>
+          <label>Jira URL<input value={campaignForm.jira_ticket_url} onChange={(event) => setCampaignForm({ ...campaignForm, jira_ticket_url: event.target.value })} required /></label>
+          <label>Monday Item ID<input value={campaignForm.monday_item_id} onChange={(event) => setCampaignForm({ ...campaignForm, monday_item_id: event.target.value })} required /></label>
+          <label>Monday URL<input value={campaignForm.monday_item_url} onChange={(event) => setCampaignForm({ ...campaignForm, monday_item_url: event.target.value })} required /></label>
+          <label>Integration Description<input value={campaignForm.integration_description} onChange={(event) => setCampaignForm({ ...campaignForm, integration_description: event.target.value })} required /></label>
+          <button type="submit" className="primary">Create Campaign</button>
+        </form>
+      </article>
+
+      <article className="card">
+        <h3>Users</h3>
+        <div className="thread">
+          {users.map((item) => (
+            <article className="message" key={item.id}>
+              <strong>{item.display_name}</strong>
+              <small className="muted">{item.email} | {item.role} {item.publisher_id ? `| ${item.publisher_id}` : ""}</small>
+            </article>
+          ))}
+        </div>
+      </article>
+
+      <article className="card">
+        <h3>Publisher Pages</h3>
+        <div className="thread">
+          {publishers.map((item) => (
+            <article className="message" key={item.id}>
+              <strong>{item.name}</strong>
+              <small className="muted">{item.id} | {item.legal_name} | {item.dba}</small>
+            </article>
+          ))}
+        </div>
+      </article>
+    </section>
+  );
+}
+
 function App() {
   const [route, setRoute] = useState(parseHash());
+  const [authUser, setAuthUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [slack, setSlack] = useState(null);
   const [campaigns, setCampaigns] = useState([]);
+  const [publishers, setPublishers] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [syncSummary, setSyncSummary] = useState(null);
+  const [selectedPublisherId, setSelectedPublisherId] = useState("");
   const [error, setError] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const onHashChange = () => setRoute(parseHash());
@@ -402,23 +579,105 @@ function App() {
     }
   }, []);
 
+  async function loginAndLoad(email, password) {
+    try {
+      setAuthError("");
+      const response = await login(email, password);
+      saveToken(response.token);
+      setAuthUser(response.user);
+    } catch (err) {
+      setAuthError(err.message);
+    }
+  }
+
+  async function loadAdminData() {
+    const [publishersResult, usersResult, syncResult] = await Promise.all([
+      fetchPublishers(),
+      fetchUsers(),
+      fetchSyncStatus(),
+    ]);
+    setPublishers(publishersResult);
+    setUsers(usersResult);
+    setSyncSummary(syncResult);
+
+    const firstPublisher = selectedPublisherId || publishersResult[0]?.id || "";
+    setSelectedPublisherId(firstPublisher);
+
+    if (firstPublisher) {
+      const [profileResult, slackResult] = await Promise.all([
+        fetchProfile(firstPublisher),
+        fetchPublisherSlack(firstPublisher),
+      ]);
+      setProfile(profileResult);
+      setSlack(slackResult);
+    }
+  }
+
+  async function loadPublisherData() {
+    const [profileResult, campaignsResult] = await Promise.all([
+      fetchProfile(),
+      fetchCampaigns(),
+    ]);
+    setProfile(profileResult);
+    setCampaigns(campaignsResult);
+    setSlack(null);
+  }
+
+  useEffect(() => {
+    async function boot() {
+      try {
+        const me = await fetchMe();
+        setAuthUser(me);
+      } catch {
+        saveToken("");
+        setAuthUser(null);
+      }
+    }
+    boot();
+  }, []);
+
   useEffect(() => {
     async function load() {
+      if (!authUser) {
+        return;
+      }
+
       try {
-        const [profileResult, campaignsResult, slackResult] = await Promise.all([
-          fetchProfile(),
-          fetchCampaigns(),
-          fetchPublisherSlack(),
-        ]);
-        setProfile(profileResult);
-        setCampaigns(campaignsResult);
-        setSlack(slackResult);
-      } catch {
-        setError("Failed to load portal data. Ensure backend is running.");
+        setError("");
+        setLoading(true);
+        setCampaigns(await fetchCampaigns());
+        if (authUser.role === "admin") {
+          await loadAdminData();
+        } else {
+          await loadPublisherData();
+        }
+      } catch (err) {
+        setError(err.message || "Failed to load data");
+      } finally {
+        setLoading(false);
       }
     }
     load();
-  }, []);
+  }, [authUser]);
+
+  useEffect(() => {
+    async function loadPublisherScope() {
+      if (!authUser || authUser.role !== "admin" || !selectedPublisherId) return;
+      try {
+        const [profileResult, slackResult] = await Promise.all([
+          fetchProfile(selectedPublisherId),
+          fetchPublisherSlack(selectedPublisherId),
+        ]);
+        setProfile(profileResult);
+        setSlack(slackResult);
+      } catch (err) {
+        setError(err.message);
+      }
+    }
+    loadPublisherScope();
+  }, [selectedPublisherId, authUser]);
+
+  const isAdmin = authUser?.role === "admin";
 
   const campaign = useMemo(() => {
     if (!route.campaignId) return null;
@@ -430,21 +689,21 @@ function App() {
   }
 
   async function handleToggleChecklist(campaignId, itemId, completed) {
+    if (!isAdmin) return;
     const updated = await toggleChecklist(campaignId, itemId, completed);
     replaceCampaign(updated);
   }
 
   async function handleSendTicketMessage(message) {
     if (!campaign || !route.ticketType) return;
-
     const updated = route.ticketType === "integrations"
       ? await createIntegrationUpdate(campaign.id, message)
       : await createComplianceUpdate(campaign.id, message);
-
     replaceCampaign(updated);
   }
 
   async function handleUploadComplianceFile(campaignId, file) {
+    if (!isAdmin) return;
     const updated = await uploadComplianceFile(campaignId, file);
     replaceCampaign(updated);
   }
@@ -455,28 +714,89 @@ function App() {
   }
 
   async function handleSendSlack(message) {
-    const updated = await createPublisherSlackMessage(message);
+    if (!selectedPublisherId) return;
+    const updated = await createPublisherSlackMessage(selectedPublisherId, message);
     setSlack(updated);
   }
 
-  if (error) return <main className="app-shell">{error}</main>;
-  if (!profile || !slack || campaigns.length === 0) return <main className="app-shell">Loading...</main>;
+  async function refreshAdminLists() {
+    const [usersResult, publishersResult, syncResult] = await Promise.all([
+      fetchUsers(),
+      fetchPublishers(),
+      fetchSyncStatus(),
+    ]);
+    setUsers(usersResult);
+    setPublishers(publishersResult);
+    setSyncSummary(syncResult);
+  }
+
+  function handleLogout() {
+    saveToken("");
+    setAuthUser(null);
+    setProfile(null);
+    setSlack(null);
+    setCampaigns([]);
+    setUsers([]);
+    setPublishers([]);
+    setSyncSummary(null);
+  }
+
+  if (!authUser) {
+    return <LoginPage onLogin={loginAndLoad} error={authError} />;
+  }
+
+  if (error) {
+    return (
+      <main className="app-shell">
+        <AppNav isAdmin={isAdmin} onLogout={handleLogout} />
+        <section className="page"><p className="error-text">{error}</p></section>
+      </main>
+    );
+  }
+
+  if (loading) {
+    return <main className="app-shell">Loading...</main>;
+  }
 
   return (
     <main className="app-shell">
-      <AppNav />
-      <section className="page">
+      <AppNav isAdmin={isAdmin} onLogout={handleLogout} />
+      <section className="page section-stack">
+        {isAdmin ? (
+          <article className="card">
+            <h3>Viewing Publisher Scope</h3>
+            <select className="select" value={selectedPublisherId} onChange={(event) => setSelectedPublisherId(event.target.value)}>
+              {publishers.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.id})</option>)}
+            </select>
+          </article>
+        ) : null}
+
         {route.page === ROUTES.HOME && <HomePage campaigns={campaigns} />}
-        {route.page === ROUTES.PROFILE && <ProfilePage profile={profile} onSave={handleSaveProfile} />}
-        {route.page === ROUTES.RESOURCES && <ResourcesPage />}
-        {route.page === ROUTES.SLACK && <SlackPage slack={slack} onSend={handleSendSlack} />}
+        {route.page === ROUTES.HOME && campaigns.length === 0 ? (
+          <article className="card"><p className="muted">No campaigns available yet for this publisher.</p></article>
+        ) : null}
+        {route.page === ROUTES.PROFILE && isAdmin && profile && <ProfilePage profile={profile} onSave={handleSaveProfile} />}
+        {route.page === ROUTES.SLACK && isAdmin && slack && <SlackPage slack={slack} onSend={handleSendSlack} />}
+        {route.page === ROUTES.ADMIN && isAdmin && (
+          <AdminPage
+            users={users}
+            publishers={publishers}
+            syncSummary={syncSummary}
+            onCreateAdmin={async (payload) => { await createAdminUser(payload); await refreshAdminLists(); }}
+            onCreatePublisher={async (payload) => { await createPublisher(payload); await refreshAdminLists(); }}
+            onCreatePublisherUser={async (payload) => { await createPortalUser(payload); await refreshAdminLists(); }}
+            onCreateCampaign={async (publisherId, payload) => { await createCampaign(publisherId, payload); setCampaigns(await fetchCampaigns()); }}
+            onRunSync={async () => { setSyncSummary(await runSync()); setCampaigns(await fetchCampaigns()); }}
+          />
+        )}
         {route.page === "campaign" && campaign && (
-          <CampaignPage campaign={campaign} onToggleChecklist={handleToggleChecklist} />
+          <CampaignPage campaign={campaign} isAdmin={isAdmin} onToggleChecklist={handleToggleChecklist} />
         )}
         {route.page === "ticket" && campaign && (
           <TicketPage
             campaign={campaign}
             ticketType={route.ticketType}
+            isAdmin={isAdmin}
             onSendMessage={handleSendTicketMessage}
             onUploadComplianceFile={handleUploadComplianceFile}
           />

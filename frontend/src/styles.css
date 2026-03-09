@@ -42,6 +42,16 @@ a {
   min-height: 100vh;
 }
 
+.auth-shell {
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.auth-card {
+  width: min(560px, 100%);
+}
+
 .topbar {
   display: flex;
   justify-content: space-between;
@@ -191,6 +201,10 @@ a {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.form-grid.single-col {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .form-grid label {
   display: grid;
   gap: 6px;
@@ -316,6 +330,23 @@ a {
   border-radius: 10px;
   background: #fff;
   padding: 10px;
+}
+
+.error-text {
+  color: #b00020;
+}
+
+@media (max-width: 900px) {
+  .card-grid,
+  .card-grid.two-up,
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .topbar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
 .faq-item {
